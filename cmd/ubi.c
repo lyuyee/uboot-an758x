@@ -758,7 +758,7 @@ static int ubi_foreign_peb_check(const struct mtd_info *mtd)
 		return -EPERM;
 	}
 
-	strlcpy(ubi_checked_mtd, mtd->name, sizeof(ubi_checked_mtd));
+	snprintf(ubi_checked_mtd, sizeof(ubi_checked_mtd), "%s", mtd->name);
 
 	return 0;
 }
