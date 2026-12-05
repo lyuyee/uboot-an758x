@@ -682,6 +682,79 @@ int ubi_volume_read_quiet(const char *volume, void *buf, loff_t offset,
 	return ubi_volume_read(volume, buf, offset, size);
 }
 
+/*
+ * ubi_init() -> ubi_attach_mtd_dev() re-erases every PEB whose EC header it
+ * cannot classify and that is not all 0xFF.  On vendor flashes the range we
+ * call "ubi" still holds raw partitions (board data, reserve area, the second
+ * half of the factory boot loader).  Attaching such a flash - and
+ * boot_production does that on every boot through "run ubi_mount" - silently
+ * destroys that data, which is how a memory-resident U-Boot breaks the
+ * factory BL2 without writing anything itself.
+ *
+ * Count those foreign PEBs before attaching and refuse the mount; the override
+ * "ubi_force" is consumed on use so it cannot leak into a later boot.
+ */
+#define UBI_FOREIGN_PEB_LIMIT	2
+
+static int ubi_foreign_peb_check(const struct mtd_info *mtd)
+{
+	unsigned int foreign = 0, i;
+	size_t len, read;
+	loff_t off;
+	u8 *buf;
+	int ret;
+
+	if (!mtd || !mtd->erasesize || !mtd->writesize ||
+	    mtd->size < mtd->erasesize)
+		return 0;
+
+	if (env_get_yesno("ubi_force") == 1) {
+		env_set("ubi_force", NULL);
+		printf("ubi_force is set - skipping the foreign PEB check\n");
+		return 0;
+	}
+
+	len = min_t(size_t, mtd->writesize, 64);
+	buf = malloc_cache_aligned(len);
+	if (!buf)
+		return 0;
+
+	for (off = 0; off + mtd->erasesize <= mtd->size; off += mtd->erasesize) {
+		bool blank = true;
+
+		ret = mtd_read(mtd, off, len, &read, buf);
+		if (ret) {
+			if (mtd_is_eccerr(ret) &&
+			    ++foreign > UBI_FOREIGN_PEB_LIMIT)
+				break;
+			ret = 0;
+			continue;
+		}
+		if (read == len &&
+		    (!memcmp(buf, "UBI#", 4) || !memcmp(buf, "UBI!", 4)))
+			continue;
+		for (i = 0; i < read; i++)
+			if (buf[i] != 0xff) {
+				blank = false;
+				break;
+			}
+		if (!blank && ++foreign > UBI_FOREIGN_PEB_LIMIT)
+			break;
+	}
+
+	free(buf);
+
+	if (foreign > UBI_FOREIGN_PEB_LIMIT) {
+		printf("Refusing to attach UBI: %u eraseblocks hold data UBI did not write.\n",
+		       foreign);
+		puts("This flash still carries the vendor layout; nothing was erased.\n");
+		puts("Run 'setenv ubi_force 1; ubi part ubi' only if that data is expendable.\n");
+		return -EPERM;
+	}
+
+	return 0;
+}
+
 static int ubi_dev_scan(const struct mtd_info *info,
 			const char *vid_header_offset)
 {
@@ -697,6 +770,10 @@ static int ubi_dev_scan(const struct mtd_info *info,
 	err = ubi_mtd_param_parse(ubi_mtd_param_buffer, NULL);
 	if (err)
 		return err;
+
+	err = ubi_foreign_peb_check(info);
+	if (err)
+		return -err;
 
 	led_activity_blink();
 	err = ubi_init();
