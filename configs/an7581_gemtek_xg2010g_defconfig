@@ -74,3 +74,4 @@ CONFIG_AIROHA_SNFI_SPI=y
 
 # Sweeping multi-colour status LED pattern during HTTP recovery
 CONFIG_HTTPD_LED_PATTERN=y
+CONFIG_SYS_BOOTM_LEN=0x20000000
