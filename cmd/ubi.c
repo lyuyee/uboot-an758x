@@ -696,6 +696,8 @@ int ubi_volume_read_quiet(const char *volume, void *buf, loff_t offset,
  */
 #define UBI_FOREIGN_PEB_LIMIT	2
 
+static char ubi_checked_mtd[32];
+
 static int ubi_foreign_peb_check(const struct mtd_info *mtd)
 {
 	unsigned int foreign = 0, i;
@@ -706,6 +708,10 @@ static int ubi_foreign_peb_check(const struct mtd_info *mtd)
 
 	if (!mtd || !mtd->erasesize || !mtd->writesize ||
 	    mtd->size < mtd->erasesize)
+		return 0;
+
+	/* The page rebuilds its catalog on every request; scan each flash once. */
+	if (!strcmp(ubi_checked_mtd, mtd->name))
 		return 0;
 
 	if (env_get_yesno("ubi_force") == 1) {
@@ -751,6 +757,8 @@ static int ubi_foreign_peb_check(const struct mtd_info *mtd)
 		puts("Run 'setenv ubi_force 1; ubi part ubi' only if that data is expendable.\n");
 		return -EPERM;
 	}
+
+	strlcpy(ubi_checked_mtd, mtd->name, sizeof(ubi_checked_mtd));
 
 	return 0;
 }
