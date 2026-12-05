@@ -88,3 +88,36 @@ Subsequent upgrades use **Install system / 刷写系统** directly.
 - [Ansuel/atf-airoha](https://github.com/Ansuel/atf-airoha)
 - [mkshevetskiy/atf-airoha](https://github.com/mkshevetskiy/atf-airoha)
 - [Yuzhii0718/atf-airoha](https://github.com/Yuzhii0718/atf-airoha)
+
+## Changes in this fork / 本 fork 的改动
+
+Base: `naoki66/uboot-an758x` @ `a4bdf508`.  Every recovery fix that landed in
+`pbs05/uboot-an758x` afterwards is included.
+
+- **Whole-flash restore of backups ≥ 100 MB** — `HTTP_HDR_CONTENT_LEN_DIGIT_MAX_LEN`
+  goes 10 → 16, so the POST parser finds the CRLF after a 9–10 digit
+  `Content-Length` instead of silently closing the connection.
+- **GigaDevice manufacturer identity** — `nand_esmt.c` points
+  `chip->manufacturer.desc` at a `struct nand_manufacturer`, not at an ops table.
+- **FiberHome AN4475-G2** — new board (dts, dtsi, env, defconfig) and SkyHigh
+  S35ML04G3 (4 Gbit) in the TF-A SPI-NAND table.
+- **Signed artifacts** — the workflow signs preloader/FIP with the Airoha SDK
+  RSA-4096 key and verifies the certificate count before uploading.
+
+Four recovery issues are addressed as well:
+
+- **Large initramfs (#24)** — `CONFIG_SYS_BOOTM_LEN` is raised to 512 MiB and
+  `bootm` clamps the decompression window to the DRAM actually free above the
+  load address; if the ITB asks for a load address inside the FIT blob, the
+  window moves above the blob instead of failing with
+  `new format image overwritten`.
+- **No implicit UBI init (#33)** — `ubi part` counts eraseblocks holding data
+  UBI did not write and refuses to attach when more than two are found, so a
+  memory-resident U-Boot cannot erase the vendor layout just by booting.
+  `setenv ubi_force 1` overrides once, and the check is cached per flash.
+- **Bad blocks during whole-flash restore (#36)** — restore accepts compact
+  images (bad blocks skipped, payload advances) and marks a block bad on
+  erase/write/verify failure instead of aborting halfway.
+- **Console commands that stall the page (#37)** — `tftpboot`/`dhcp`/`nfs` are
+  refused with a hint to use the upload buttons; they take over the network
+  loop and leave the page waiting forever.
