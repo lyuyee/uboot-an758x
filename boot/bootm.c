@@ -661,6 +661,21 @@ static int bootm_load_os(struct bootm_headers *images, int boot_progress)
 	 * achieve on real kernels, with headroom for well-compressed payloads.
 	 * Use an alignment of 2MB since this might help arm64
 	 */
+	/*
+	 * CONFIG_SYS_BOOTM_LEN is a single ceiling shared by 256 MiB and 512 MiB
+	 * boards.  Clamp it to the DRAM that actually sits above the load
+	 * address so a large initramfs cannot be decompressed past the end of
+	 * RAM; the error path then reports "Image too large" instead of
+	 * corrupting whatever follows.
+	 */
+	if (os.type != IH_TYPE_KERNEL_NOLOAD) {
+		phys_addr_t ram_end = gd->ram_base + gd->ram_size;
+
+		if (load < ram_end && ram_end - load > SZ_1M)
+			decomp_len = min_t(ulong, decomp_len,
+					   ram_end - load - SZ_1M);
+	}
+
 	if (os.type == IH_TYPE_KERNEL_NOLOAD && os.comp != IH_COMP_NONE) {
 		phys_addr_t addr;
 
@@ -676,6 +691,32 @@ static int bootm_load_os(struct bootm_headers *images, int boot_progress)
 		images->ep = (ulong)addr;
 		debug("Allocated %lx bytes at %lx for kernel (size %lx) decompression\n",
 		      decomp_len, load, image_len);
+	}
+
+	/*
+	 * Recovery ITBs built by some firmware trees declare the kernel load
+	 * address equal to the bootm address, i.e. inside the FIT blob itself.
+	 * Decompressing there overwrites the compressed payload while it is
+	 * still being read, which U-Boot reports as "new format image
+	 * overwritten - must RESET the board".  Slide the window above the blob
+	 * instead of failing; that is the only placement with room for an
+	 * initramfs of a few hundred MiB.
+	 */
+	if (os.comp != IH_COMP_NONE && load >= blob_start && load < blob_end) {
+		phys_addr_t ram_end = gd->ram_base + gd->ram_size;
+		ulong moved = ALIGN(blob_end, SZ_2M);
+
+		if (moved >= ram_end || ram_end - moved <= SZ_1M) {
+			puts("No room above the FIT blob to decompress the kernel.\n");
+			return BOOTM_ERR_RESET;
+		}
+		if (ram_end - moved - SZ_1M < decomp_len)
+			decomp_len = ram_end - moved - SZ_1M;
+		printf("Moving kernel decompression from 0x%lx to 0x%lx\n",
+		       load, moved);
+		load = moved;
+		images->os.load = moved;
+		images->ep = moved;
 	}
 
 	load_buf = map_sysmem(load, 0);
