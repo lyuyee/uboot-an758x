@@ -31,6 +31,7 @@ jobs:
       fail-fast: false
       matrix:
         target:
+          - an4475-g2
           - hg5382a
           - hg5585f-ct
           - hg5585f-cu
@@ -65,13 +66,50 @@ jobs:
             tar -xz
           echo "MBEDTLS_DIR=$PWD/mbedtls-3.4.1" >> "$GITHUB_ENV"
 
+      - name: Fetch signing key
+        env:
+          AIROHA_SIGN_KEY: ${{ secrets.AIROHA_SIGN_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "${AIROHA_SIGN_KEY}" ]; then
+            printf '%s\n' "$AIROHA_SIGN_KEY" > "$RUNNER_TEMP/rot_key.pem"
+          else
+            # Airoha SDK verify key; its public half is the ROTPK the BootROM
+            # hashes out of eFuse, so images signed with it boot on stock units.
+            curl -fsSL --retry 5 --retry-all-errors --max-time 60 \
+              -o "$RUNNER_TEMP/rot_key.pem" \
+              https://raw.githubusercontent.com/Ansuel/atf-airoha/main/plat/ecnt/key/rot_key_4096.pem
+          fi
+          echo "AIROHA_SIGN_KEY_PATH=$RUNNER_TEMP/rot_key.pem" >> "$GITHUB_ENV"
+
       - name: Build ${{ matrix.target }}
         env:
           CROSS_COMPILE: aarch64-linux-gnu-
           ARM32_CROSS_COMPILE: arm-none-eabi-
           BUILD_JOBS: 4
-          AIROHA_SIGN_KEY: ${{ secrets.AIROHA_SIGN_KEY }}
-        run: ./scripts/build-an758x.sh "${{ matrix.target }}"
+        run: sh ./scripts/build-an758x.sh "${{ matrix.target }}"
+
+      - name: Verify signature chain
+        run: |
+          set -euo pipefail
+          python3 - <<'EOF'
+          import glob, struct, sys
+          want = {"preloader": 2, "fip": 7}
+          bad = 0
+          for p in sorted(glob.glob("output/${{ matrix.target }}/an75*")):
+              d = open(p, "rb").read()
+              if struct.unpack("<I", d[:4])[0] != 0xAA640001:
+                  continue
+              off, n = 0x10, 0
+              while off + 0x28 <= len(d) and d[off:off+16] != b"\x00" * 16:
+                  n += 1
+                  off += 0x28
+              kind = "fip" if p.endswith(".fip") else "preloader"
+              ok = n == want[kind]
+              print(f"{p}  size={len(d)}  toc={n}  {'OK' if ok else 'UNSIGNED'}")
+              bad += 0 if ok else 1
+          sys.exit(1 if bad else 0)
+          EOF
 
       - name: Upload ${{ matrix.target }}
         uses: actions/upload-artifact@v6
