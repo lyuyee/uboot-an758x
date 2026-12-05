@@ -96,18 +96,32 @@ jobs:
           import glob, struct, sys
           want = {"preloader": 2, "fip": 7}
           bad = 0
+          checked = 0
           for p in sorted(glob.glob("output/${{ matrix.target }}/an75*")):
+              # Only the two signed artefacts are verified. firstblock.bin and
+              # similar raw dumps carry no TOC by design.
+              if p.endswith(".fip"):
+                  kind = "fip"
+              elif p.endswith("-preloader.bin"):
+                  kind = "preloader"
+              else:
+                  continue
+              checked += 1
               d = open(p, "rb").read()
-              if struct.unpack("<I", d[:4])[0] != 0xAA640001:
+              if len(d) < 4 or struct.unpack("<I", d[:4])[0] != 0xAA640001:
+                  print(f"{p}  size={len(d)}  NO TOC -- image is unsigned")
+                  bad += 1
                   continue
               off, n = 0x10, 0
               while off + 0x28 <= len(d) and d[off:off+16] != b"\x00" * 16:
                   n += 1
                   off += 0x28
-              kind = "fip" if p.endswith(".fip") else "preloader"
               ok = n == want[kind]
-              print(f"{p}  size={len(d)}  toc={n}  {'OK' if ok else 'UNSIGNED'}")
+              print(f"{p}  size={len(d)}  toc={n}  {'OK' if ok else 'BAD TOC'}")
               bad += 0 if ok else 1
+          if not checked:
+              print("no signed artefact found in output/")
+              bad += 1
           sys.exit(1 if bad else 0)
           EOF
 
