@@ -87,6 +87,15 @@
 #define HTTPD_FSDATA_FILE               "fsdata_uboot.c"
 #define MEMP_NUM_TCP_PCB                8
 #define MEMP_NUM_TCP_PCB_LISTEN         2
+/*
+ * A console command such as tftpboot borrows the network loop, so a web
+ * request can legitimately wait for the whole transfer.  The lwIP defaults
+ * (4 * 4 * 500 ms = 8 s without sending a byte) close the browser connection
+ * long before that, which makes the page look hung.  60 * 500 ms = 30 s per
+ * poll round, ten rounds: five minutes of patience.
+ */
+#define HTTPD_POLL_INTERVAL             60
+#define HTTPD_MAX_RETRIES               10
 
 /* U-Boot's filesystem command layer exports the same generic fs_* names. */
 #define fs_open                         lwip_httpd_fs_open

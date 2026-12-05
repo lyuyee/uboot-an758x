@@ -115,9 +115,18 @@ Four recovery issues are addressed as well:
   UBI did not write and refuses to attach when more than two are found, so a
   memory-resident U-Boot cannot erase the vendor layout just by booting.
   `setenv ubi_force 1` overrides once, and the check is cached per flash.
-- **Bad blocks during whole-flash restore (#36)** — restore accepts compact
-  images (bad blocks skipped, payload advances) and marks a block bad on
-  erase/write/verify failure instead of aborting halfway.
-- **Console commands that stall the page (#37)** — `tftpboot`/`dhcp`/`nfs` are
+- **Bad blocks during whole-flash restore (#36)** — the restore panel asks for
+  the image layout instead of guessing from the file size. *Whole-flash* needs
+  a file exactly the size of the chip and keeps physical offsets (whatever
+  sits at a bad block is dropped); *compact* skips bad blocks and lets the
+  payload advance, matching an758x-stock2ubi output. Compact mode counts the
+  good blocks first and refuses to start when the image cannot fit.
+  Erase/write/verify failures mark the block bad and carry on instead of
+  aborting halfway. The driver's bad-block list is shown before writing, so a
+  backup taken from a different board is caught early.
+- **Console commands that stall the page (#37)** — `dhcp`/`nfs`/`loadb` are
   refused with a hint to use the upload buttons; they take over the network
-  loop and leave the page waiting forever.
+  loop and leave the page waiting forever. `tftpboot`/`tftp` are allowed:
+  they reuse the recovery interface instead of replacing it, and the HTTP poll
+  timeout now covers a whole transfer, so the page stays reachable and shows
+  the progress as it arrives.

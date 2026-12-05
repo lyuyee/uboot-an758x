@@ -233,6 +233,7 @@ static int tftp_loop(struct udevice *udev, ulong addr, char *fname,
 	struct netif *netif;
 	struct tftp_ctx ctx;
 	const char *ep;
+	bool own_netif;
 	err_t err;
 
 	if (!fname || addr == 0)
@@ -241,9 +242,20 @@ static int tftp_loop(struct udevice *udev, ulong addr, char *fname,
 	if (!srvport)
 		srvport = TFTP_PORT;
 
-	netif = net_lwip_new_netif(udev);
-	if (!netif)
-		return -1;
+	/*
+	 * Reuse the netif the recovery web server already owns.  new_netif()
+	 * removes whatever netif is registered, so building a second one here
+	 * detaches the server's interface: the page would answer nothing while
+	 * the transfer runs, and after tftp_loop() tore its own netif down the
+	 * browser would have no route at all until the board was reset.
+	 */
+	netif = net_lwip_get_netif();
+	own_netif = netif == NULL;
+	if (own_netif) {
+		netif = net_lwip_new_netif(udev);
+		if (!netif)
+			return -1;
+	}
 
 	ctx.done = NOT_DONE;
 	ctx.size = 0;
@@ -275,7 +287,8 @@ static int tftp_loop(struct udevice *udev, ulong addr, char *fname,
 	/* might return different errors, like routing problems */
 	if (err != ERR_OK) {
 		printf("tftp_get() error %d\n", err);
-		net_lwip_remove_netif(netif);
+		if (own_netif)
+			net_lwip_remove_netif(netif);
 		return -1;
 	}
 
@@ -292,7 +305,8 @@ static int tftp_loop(struct udevice *udev, ulong addr, char *fname,
 
 	tftp_cleanup();
 
-	net_lwip_remove_netif(netif);
+	if (own_netif)
+		net_lwip_remove_netif(netif);
 
 	if (ctx.done == SUCCESS) {
 		if (env_set_hex("fileaddr", addr)) {

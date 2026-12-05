@@ -49,6 +49,7 @@ DECLARE_GLOBAL_DATA_PTR;
 #define HTTPD_RECOVERY_LAYOUT	"airoha,an758x-recovery-layout"
 #define HTTPD_BOARD_DATA_MAX	4
 #define HTTPD_DOWNLOAD_SEGMENT	(4 * 1024 * 1024)
+#define HTTPD_BADBLOCK_LIST_MAX	64
 
 enum http_post_kind {
 	HTTP_POST_NONE,
@@ -84,6 +85,17 @@ enum http_storage_operation {
 	HTTP_STORAGE_OP_WRITE,
 };
 
+/*
+ * How a whole-flash image maps onto eraseblocks.  The two layouts are not
+ * interchangeable: a physical image keeps the offsets of the source flash,
+ * a compact one closes the gaps left by bad blocks.  The caller says which
+ * it uploaded instead of guessing from the file size.
+ */
+enum flash_all_mode {
+	FLASH_ALL_PHYSICAL,
+	FLASH_ALL_COMPACT,
+};
+
 struct http_storage_request {
 	enum http_storage_kind kind;
 	enum http_storage_operation operation;
@@ -116,6 +128,8 @@ static enum http_job_state job_state;
 static char command_buf[HTTPD_COMMAND_LEN];
 static char action_buf[HTTPD_ACTION_LEN];
 static char storage_buf[HTTPD_STORAGE_LEN];
+static char badblock_buf[4096];
+static enum flash_all_mode flash_all_mode;
 static char output_buf[HTTPD_OUTPUT_LEN];
 static char result_buf[HTTPD_OUTPUT_LEN * 6 + 1024];
 static char info_buf[4096];
@@ -185,6 +199,7 @@ static int board_data_config(unsigned int index,
 static int board_data_find(const char *target,
 			   struct http_storage_request *request);
 static void build_storage_catalog(void);
+static void build_badblock_report(void);
 
 /* A dedicated sink keeps each task's output separate from the serial console. */
 static void webconsole_putc(struct stdio_dev *dev, const char c)
@@ -367,6 +382,10 @@ int fs_open_custom(struct fs_file *file, const char *name)
 	if (!strcmp(name, "/api/reply")) {
 		build_result();
 		return fs_json(file, 200, result_buf, true);
+	}
+	if (!strcmp(name, "/api/badblocks")) {
+		build_badblock_report();
+		return fs_json(file, 200, badblock_buf, false);
 	}
 	if (!strcmp(name, "/api/busy"))
 		return fs_json(file, 409, "{\"error\":\"busy\"}", false);
@@ -803,10 +822,60 @@ static void build_storage_catalog(void)
 		strlcpy(catalog_buf, "{\"targets\":[],\"error\":\"catalog too large\"}", sizeof(catalog_buf));
 }
 
+/*
+ * Report the eraseblocks the driver considers bad, so the operator can check
+ * that an image came from this board before writing anything.  Only the first
+ * few offsets are sent; the JSON is a few hundred bytes at most.
+ */
+static void build_badblock_report(void)
+{
+	struct mtd_info *mtd = whole_flash_mtd();
+	u64 list[HTTPD_BADBLOCK_LIST_MAX];
+	unsigned int total = 0, bad = 0, stored = 0, i;
+	struct http_json j = { badblock_buf, sizeof(badblock_buf), 0, false };
+	u64 offset;
+
+	if (IS_ERR(mtd)) {
+		strlcpy(badblock_buf, "{\"error\":\"no flash\"}", sizeof(badblock_buf));
+		return;
+	}
+	if (!mtd->erasesize) {
+		put_mtd_device(mtd);
+		strlcpy(badblock_buf, "{\"error\":\"no flash\"}", sizeof(badblock_buf));
+		return;
+	}
+	total = mtd->size / mtd->erasesize;
+	for (offset = 0; offset < mtd->size; offset += mtd->erasesize) {
+		int ret = mtd_block_isbad(mtd, offset);
+
+		if (ret < 0) {
+			put_mtd_device(mtd);
+			strlcpy(badblock_buf, "{\"error\":\"bad block scan failed\"}",
+				sizeof(badblock_buf));
+			return;
+		}
+		if (ret) {
+			bad++;
+			if (stored < HTTPD_BADBLOCK_LIST_MAX)
+				list[stored++] = offset;
+		}
+	}
+
+	json_printf(&j, "{\"size\":%llu,\"erasesize\":%u,\"blocks\":%u,\"bad\":%u,\"list\":[",
+		    (unsigned long long)mtd->size, mtd->erasesize, total, bad);
+	for (i = 0; i < stored; i++)
+		json_printf(&j, "%s%llu", i ? "," : "", (unsigned long long)list[i]);
+	json_printf(&j, "]}");
+	if (j.overflow)
+		strlcpy(badblock_buf, "{\"error\":\"too many bad blocks\"}", sizeof(badblock_buf));
+	put_mtd_device(mtd);
+}
+
 static int parse_task(void)
 {
 	struct http_json_request r;
 	char op[32], kind[12], target[HTTPD_STORAGE_NAME_LEN];
+	char mode[16];
 	u64 id, size, offset;
 
 	if (json_request_init(&r, storage_buf) ||
@@ -833,6 +902,15 @@ static int parse_task(void)
 		if (!flash_all_upload_ready ||
 		    buffer_addr != flash_all_alloc_addr ||
 		    buffer_size != flash_all_alloc_size)
+			return -EINVAL;
+		/* The uploader knows which layout it produced; never guess. */
+		if (json_text(&r, "mode", mode, sizeof(mode)))
+			return -EINVAL;
+		if (!strcmp(mode, "physical"))
+			flash_all_mode = FLASH_ALL_PHYSICAL;
+		else if (!strcmp(mode, "compact"))
+			flash_all_mode = FLASH_ALL_COMPACT;
+		else
 			return -EINVAL;
 		job_kind = HTTP_JOB_FLASH_ALL;
 	} else if (!strcmp(op, "flash-bl2")) {
@@ -999,7 +1077,7 @@ static int run_flash_all(void)
 	const u8 *uploaded;
 	u8 *block = NULL, *verify = NULL;
 	size_t offset, chunk, written, src = 0;
-	unsigned int skipped = 0, marked = 0;
+	unsigned int skipped = 0, marked = 0, total;
 	bool compact;
 	int ret = -EINVAL;
 
@@ -1019,10 +1097,39 @@ static int run_flash_all(void)
 		goto out_put_mtd;
 	}
 
-	compact = buffer_size != mtd->size;
-	if (compact)
-		printf("Compact image (%zu of %llu bytes): payload advances past bad blocks.\n",
-		       buffer_size, (unsigned long long)mtd->size);
+	total = mtd->size / mtd->erasesize;
+	compact = flash_all_mode == FLASH_ALL_COMPACT;
+	if (compact) {
+		unsigned int good = 0;
+
+		/* Fail before erasing anything if the image cannot fit. */
+		for (offset = 0; offset < mtd->size; offset += mtd->erasesize) {
+			ret = mtd_block_isbad(mtd, offset);
+			if (ret < 0)
+				goto out_put_mtd;
+			if (!ret)
+				good++;
+			service_network();
+		}
+		if ((u64)good * mtd->erasesize < buffer_size) {
+			printf("Compact image needs %zu bytes, but only %llu bytes fit in %u good eraseblocks.\n",
+			       buffer_size, (unsigned long long)good * mtd->erasesize, good);
+			ret = -ENOSPC;
+			goto out_put_mtd;
+		}
+		printf("Compact image (%zu of %llu bytes): %u of %u eraseblocks usable, payload advances past bad blocks.\n",
+		       buffer_size, (unsigned long long)mtd->size, good, total);
+	} else {
+		if (buffer_size != mtd->size) {
+			printf("Whole-flash image must be exactly %llu bytes; this file is %zu bytes.\n",
+			       (unsigned long long)mtd->size, buffer_size);
+			puts("If it is a compact image, restore it with compact mode instead.\n");
+			ret = -EINVAL;
+			goto out_put_mtd;
+		}
+		printf("Whole-flash image (%zu bytes): physical offsets, bad-block gaps kept.\n",
+		       buffer_size);
+	}
 
 	block = malloc_cache_aligned(mtd->erasesize);
 	verify = malloc_cache_aligned(mtd->erasesize);
@@ -1100,11 +1207,16 @@ static int run_flash_all(void)
 		src += chunk;
 		service_network();
 	}
-	printf("Restored %zu bytes from offset 0; skipped %u bad blocks, newly marked %u.\n",
-	       src, skipped, marked);
-	if (src < buffer_size)
-		printf("Warning: %zu image bytes were left over; no good block could hold them.\n",
-		       buffer_size - src);
+	if (compact) {
+		printf("Restored %zu bytes; skipped %u bad blocks, newly marked %u.\n",
+		       src, skipped, marked);
+		if (src < buffer_size)
+			printf("Warning: %zu image bytes were left over; no good block could hold them.\n",
+			       buffer_size - src);
+	} else {
+		printf("Restored %zu of %zu bytes; %u bad blocks left untouched, %u newly marked.\n",
+		       src, buffer_size, skipped, marked);
+	}
 	ret = 0;
 out_unmap:
 	if (ret)
@@ -1714,32 +1826,49 @@ static int run_board_data_update(void)
 static int run_action(void);
 
 /*
- * tftpboot and its relatives run their own network loop and never hand control
- * back to httpd_serve() until the transfer finishes or times out, so the page
- * that issued the command stops answering - the tab appears to hang.  Refuse
- * them and point at the upload/download buttons, which do the same job while
- * keeping the server responsive.
+ * tftp/tftpboot run their own network loop, so the request that issued one
+ * only completes when the transfer ends.  They are allowed anyway: they reuse
+ * the recovery interface (see net/lwip/tftp.c) and HTTPD_POLL_INTERVAL keeps
+ * the browser connection open meanwhile, so the page stays reachable and shows
+ * the transfer output as it arrives.
+ *
+ * The commands below either tear that interface down or wait on something that
+ * cannot serve HTTP at all, so they stay refused.
  */
-static bool command_stalls_httpd(const char *command)
+static bool command_matches(const char *command, const char *const *names,
+			    size_t count)
 {
-	static const char *const blocking[] = {
-		"tftpboot", "tftp", "dhcp", "bootp", "rarpboot", "nfs",
-		"loadb", "loadx", "loady", "loads", "tftpsrv",
-	};
 	const char *p = command;
 	size_t i, len;
 
 	while (*p == ' ' || *p == '\t')
 		p++;
 
-	for (i = 0; i < ARRAY_SIZE(blocking); i++) {
-		len = strlen(blocking[i]);
-		if (!strncmp(p, blocking[i], len) &&
+	for (i = 0; i < count; i++) {
+		len = strlen(names[i]);
+		if (!strncmp(p, names[i], len) &&
 		    (p[len] == '\0' || p[len] == ' ' || p[len] == '\t'))
 			return true;
 	}
 
 	return false;
+}
+
+static bool command_stalls_httpd(const char *command)
+{
+	static const char *const blocking[] = {
+		"dhcp", "bootp", "rarpboot", "nfs",
+		"loadb", "loadx", "loady", "loads", "tftpsrv",
+	};
+
+	return command_matches(command, blocking, ARRAY_SIZE(blocking));
+}
+
+static bool command_shares_httpd_netif(const char *command)
+{
+	static const char *const shared[] = { "tftpboot", "tftp" };
+
+	return command_matches(command, shared, ARRAY_SIZE(shared));
 }
 
 static int run_captured_job(void)
@@ -1777,12 +1906,19 @@ static int run_captured_job(void)
 	case HTTP_JOB_COMMAND:
 		if (command_stalls_httpd(command_buf)) {
 			strlcpy(output_buf,
-				"tftpboot/dhcp/nfs block the web server until they time out.\n"
+				"dhcp/nfs/loadb block the web server until they time out.\n"
 				"Use the upload / whole-flash restore buttons instead.",
 				sizeof(output_buf));
 			output_len = strlen(output_buf);
 			ret = CMD_RET_FAILURE;
 			break;
+		}
+		if (command_shares_httpd_netif(command_buf)) {
+			strlcpy(output_buf,
+				"TFTP shares the recovery interface; this page keeps working.\n"
+				"The command returns when the transfer finishes or times out.\n",
+				sizeof(output_buf));
+			output_len = strlen(output_buf);
 		}
 		ret = run_command(command_buf, 0);
 		break;

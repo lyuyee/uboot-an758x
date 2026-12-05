@@ -700,7 +700,7 @@ static char ubi_checked_mtd[32];
 
 static int ubi_foreign_peb_check(const struct mtd_info *mtd)
 {
-	unsigned int foreign = 0, i;
+	unsigned int foreign = 0, good_bad = 0, i;
 	size_t len, read;
 	loff_t off;
 	u8 *buf;
@@ -728,6 +728,17 @@ static int ubi_foreign_peb_check(const struct mtd_info *mtd)
 	for (off = 0; off + mtd->erasesize <= mtd->size; off += mtd->erasesize) {
 		bool blank = true;
 
+		/*
+		 * A marked bad eraseblock reads back as ECC errors or garbage,
+		 * so counting it as foreign would refuse to attach a flash UBI
+		 * itself handles correctly by skipping those blocks.  A handful
+		 * of bad blocks is normal wear, not vendor data.
+		 */
+		if (mtd_block_isbad(mtd, off) > 0) {
+			good_bad++;
+			continue;
+		}
+
 		ret = mtd_read(mtd, off, len, &read, buf);
 		if (ret) {
 			if (mtd_is_eccerr(ret) &&
@@ -749,6 +760,9 @@ static int ubi_foreign_peb_check(const struct mtd_info *mtd)
 	}
 
 	free(buf);
+
+	if (good_bad)
+		printf("Skipped %u marked bad eraseblocks during the UBI check.\n", good_bad);
 
 	if (foreign > UBI_FOREIGN_PEB_LIMIT) {
 		printf("Refusing to attach UBI: %u eraseblocks hold data UBI did not write.\n",
@@ -781,7 +795,7 @@ static int ubi_dev_scan(const struct mtd_info *info,
 
 	err = ubi_foreign_peb_check(info);
 	if (err)
-		return -err;
+		return err;
 
 	led_activity_blink();
 	err = ubi_init();
@@ -859,7 +873,8 @@ int ubi_part(const char *part_name, const char *vid_header_offset)
 	err = ubi_dev_scan(mtd, vid_header_offset);
 	if (err) {
 		printf("UBI init error %d\n", err);
-		printf("Please check, if the correct MTD partition is used (size big enough?)\n");
+		if (err != -EPERM)
+			printf("Please check, if the correct MTD partition is used (size big enough?)\n");
 		return err;
 	}
 
