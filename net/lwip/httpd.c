@@ -979,13 +979,28 @@ static int storage_mtd_erase(struct mtd_info *mtd, u64 offset, size_t size)
 	return 0;
 }
 
+/*
+ * A whole-flash image comes in two layouts.  A raw chip dump is padded to the
+ * physical size and keeps one slot per eraseblock, including the bad ones; a
+ * vendor or stock2ubi image is compacted, so every good eraseblock follows the
+ * previous one with no gap for the bad blocks.  The old code only handled the
+ * first layout, which is why a compact backup written through the page lost the
+ * board data at every bad block while the same file written with "nand write"
+ * came out fine.
+ *
+ * A block the BBT still calls good can also be physically bad, because the
+ * factory marker may sit at a column this driver does not read.  Rather than
+ * aborting halfway (which leaves the rest of the flash blank), erase, write and
+ * verify failures mark the block bad and keep the image flowing.
+ */
 static int run_flash_all(void)
 {
 	struct mtd_info *mtd;
 	const u8 *uploaded;
 	u8 *block = NULL, *verify = NULL;
-	size_t offset = 0, chunk, written;
-	unsigned int skipped = 0;
+	size_t offset, chunk, written, src = 0;
+	unsigned int skipped = 0, marked = 0;
+	bool compact;
 	int ret = -EINVAL;
 
 	if (!flash_all_upload_ready || !buffer_size ||
@@ -1004,6 +1019,11 @@ static int run_flash_all(void)
 		goto out_put_mtd;
 	}
 
+	compact = buffer_size != mtd->size;
+	if (compact)
+		printf("Compact image (%zu of %llu bytes): payload advances past bad blocks.\n",
+		       buffer_size, (unsigned long long)mtd->size);
+
 	block = malloc_cache_aligned(mtd->erasesize);
 	verify = malloc_cache_aligned(mtd->erasesize);
 	if (!block || !verify) {
@@ -1018,12 +1038,16 @@ static int run_flash_all(void)
 	}
 
 	/* Physical offsets match whole-chip backups, including bad-block gaps. */
-	for (offset = 0; offset < buffer_size; offset += mtd->erasesize) {
+	for (offset = 0; offset < mtd->size; offset += mtd->erasesize) {
 		struct erase_info erase = {
 			.mtd = mtd,
 			.addr = offset,
 			.len = mtd->erasesize,
 		};
+		size_t read_at = compact ? src : offset;
+
+		if (read_at >= buffer_size)
+			break;
 
 		ret = mtd_block_isbad(mtd, offset);
 		if (ret < 0)
@@ -1034,18 +1058,30 @@ static int run_flash_all(void)
 			continue;
 		}
 
-		chunk = min_t(size_t, mtd->erasesize, buffer_size - offset);
+		chunk = min_t(size_t, mtd->erasesize, buffer_size - read_at);
 		memset(block, 0xff, mtd->erasesize);
-		memcpy(block, uploaded + offset, chunk);
+		memcpy(block, uploaded + read_at, chunk);
 		phase = "erase";
 		ret = mtd_erase(mtd, &erase);
-		if (ret)
-			goto out_unmap;
+		if (ret) {
+			printf("Erase failed at 0x%zx (%d); marking the block bad.\n",
+			       offset, ret);
+			mtd_block_markbad(mtd, offset);
+			marked++;
+			ret = 0;
+			service_network();
+			continue;
+		}
 		phase = "write";
 		ret = mtd_write(mtd, offset, mtd->erasesize, &written, block);
 		if (ret || written != mtd->erasesize) {
-			ret = ret ? ret : -EIO;
-			goto out_unmap;
+			printf("Write failed at 0x%zx (%d, %zu bytes); marking the block bad.\n",
+			       offset, ret, written);
+			mtd_block_markbad(mtd, offset);
+			marked++;
+			ret = 0;
+			service_network();
+			continue;
 		}
 		phase = "verify";
 		ret = mtd_read(mtd, offset, mtd->erasesize, &written, verify);
@@ -1053,13 +1089,22 @@ static int run_flash_all(void)
 			ret = 0;
 		if (ret || written != mtd->erasesize ||
 		    memcmp(block, verify, mtd->erasesize)) {
-			ret = ret ? ret : -EIO;
-			goto out_unmap;
+			printf("Verify failed at 0x%zx (%d); marking the block bad.\n",
+			       offset, ret);
+			mtd_block_markbad(mtd, offset);
+			marked++;
+			ret = 0;
+			service_network();
+			continue;
 		}
+		src += chunk;
 		service_network();
 	}
-	printf("Restored %zu bytes from offset 0; skipped %u bad blocks.\n",
-	       buffer_size, skipped);
+	printf("Restored %zu bytes from offset 0; skipped %u bad blocks, newly marked %u.\n",
+	       src, skipped, marked);
+	if (src < buffer_size)
+		printf("Warning: %zu image bytes were left over; no good block could hold them.\n",
+		       buffer_size - src);
 	ret = 0;
 out_unmap:
 	if (ret)
@@ -1668,6 +1713,35 @@ static int run_board_data_update(void)
 
 static int run_action(void);
 
+/*
+ * tftpboot and its relatives run their own network loop and never hand control
+ * back to httpd_serve() until the transfer finishes or times out, so the page
+ * that issued the command stops answering - the tab appears to hang.  Refuse
+ * them and point at the upload/download buttons, which do the same job while
+ * keeping the server responsive.
+ */
+static bool command_stalls_httpd(const char *command)
+{
+	static const char *const blocking[] = {
+		"tftpboot", "tftp", "dhcp", "bootp", "rarpboot", "nfs",
+		"loadb", "loadx", "loady", "loads", "tftpsrv",
+	};
+	const char *p = command;
+	size_t i, len;
+
+	while (*p == ' ' || *p == '\t')
+		p++;
+
+	for (i = 0; i < ARRAY_SIZE(blocking); i++) {
+		len = strlen(blocking[i]);
+		if (!strncmp(p, blocking[i], len) &&
+		    (p[len] == '\0' || p[len] == ' ' || p[len] == '\t'))
+			return true;
+	}
+
+	return false;
+}
+
 static int run_captured_job(void)
 {
 	char saved_stdout[STDIO_NAME_LEN];
@@ -1701,6 +1775,15 @@ static int run_captured_job(void)
 		if (!ret) ret = env_save();
 		break;
 	case HTTP_JOB_COMMAND:
+		if (command_stalls_httpd(command_buf)) {
+			strlcpy(output_buf,
+				"tftpboot/dhcp/nfs block the web server until they time out.\n"
+				"Use the upload / whole-flash restore buttons instead.",
+				sizeof(output_buf));
+			output_len = strlen(output_buf);
+			ret = CMD_RET_FAILURE;
+			break;
+		}
 		ret = run_command(command_buf, 0);
 		break;
 	case HTTP_JOB_ACTION:
