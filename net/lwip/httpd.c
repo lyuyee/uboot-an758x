@@ -1625,6 +1625,33 @@ out:
 	return ret;
 }
 
+/*
+ * Reading the whole volume back in one call blocks the server just as long
+ * as writing it does, so feed the readback through the same yield points.
+ */
+static int readback_volume(const char *volume, void *buf, size_t size)
+{
+	const size_t step = 2 * 1024 * 1024;
+	size_t done = 0;
+	int ret;
+
+	while (done < size) {
+		size_t chunk = size - done;
+
+		if (chunk > step)
+			chunk = step;
+
+		ret = ubi_volume_read(volume, (char *)buf + done, done, chunk);
+		if (ret)
+			return ret;
+
+		done += chunk;
+		service_network();
+	}
+
+	return 0;
+}
+
 static int run_firmware_update(void)
 {
 	const char *ubi_partition = HTTPD_UBI_PART;
@@ -1674,10 +1701,11 @@ static int run_firmware_update(void)
 
 	image = map_sysmem(load_addr, file_size);
 	phase = "write";
-	ret = ubi_volume_write(HTTPD_STAGING_VOLUME, image, 0, file_size);
+	ret = ubi_volume_write_stream(HTTPD_STAGING_VOLUME, image, file_size,
+				      service_network);
 	phase = "verify";
 	if (!ret)
-		ret = ubi_volume_read(HTTPD_STAGING_VOLUME, image, 0, file_size);
+		ret = readback_volume(HTTPD_STAGING_VOLUME, image, file_size);
 	unmap_sysmem(image);
 	if (ret)
 		return CMD_RET_FAILURE;

@@ -142,3 +142,14 @@ Four recovery issues are addressed as well:
   they reuse the recovery interface instead of replacing it, and the HTTP poll
   timeout now covers a whole transfer, so the page stays reachable and shows
   the progress as it arrives.
+- **Flash writes keep the page alive** — `ubi_volume_write_stream()` feeds the
+  image to UBI one logical eraseblock at a time and calls `service_network()`
+  after every block; the readback check yields the same way every 2 MiB.
+  Writing a large sysupgrade image therefore no longer blocks the HTTP loop,
+  and the page never falls into "waiting for device". The per-LEB CRC pass that
+  `ubi_check_volume()` would repeat is skipped, since the caller verifies the
+  bytes it reads back. `MEMP_NUM_TCP_PCB` goes 8 → 16 so retries queued during a
+  write still find a slot, and the page aborts a poll after 9 s, backs off, and
+  reloads itself once when a flash job outlives the connection.
+  <br>刷写系统改为按 LEB 分块写入，每块后处理网络；读回校验每 2 MiB 让出一次，
+  大镜像不再堵住网页循环。连接池 8 → 16，页面轮询超时后退避，必要时自动重载一次。

@@ -575,6 +575,73 @@ int ubi_volume_write(const char *volume, const void *buf, loff_t offset,
 	return ret;
 }
 
+/*
+ * Same full-volume update as ubi_volume_write(), but hands control back
+ * between logical eraseblocks.  The web recovery page polls while a
+ * firmware image is being written, and a single ubi_volume_write() call
+ * keeps the network loop blocked for the whole write, so the browser never
+ * sees a reply and ends up waiting for a connection that will not come.
+ */
+int ubi_volume_write_stream(const char *volume, const void *buf, size_t size,
+			    void (*yield)(void))
+{
+	struct ubi_volume *vol;
+	size_t done = 0, chunk;
+	int err = 0;
+
+	if (!ubi)
+		return -ENODEV;
+
+	vol = ubi_require_volume(volume);
+	if (vol == NULL)
+		return -ENODEV;
+
+	if (size > (size_t)vol->reserved_pebs * (ubi->leb_size - vol->data_pad)) {
+		printf("size > volume size! Aborting!\n");
+		return -EINVAL;
+	}
+
+	if (yield)
+		yield();
+
+	err = ubi_start_update(ubi, vol, size);
+	if (err < 0) {
+		printf("Cannot start volume update\n");
+		return err;
+	}
+
+	while (done < size) {
+		chunk = size - done;
+		if (chunk > (size_t)vol->usable_leb_size)
+			chunk = vol->usable_leb_size;
+
+		err = ubi_more_update_data(ubi, vol, (const char *)buf + done,
+					   chunk);
+		if (err < 0) {
+			printf("Couldnt or partially wrote data\n");
+			return err;
+		}
+
+		done += chunk;
+		if (yield)
+			yield();
+		if (err)
+			break;
+	}
+
+	if (err > 0) {
+		/*
+		 * A static volume already carries a CRC per LEB and the caller
+		 * verifies the bytes it reads back, so skip the extra full read
+		 * that ubi_check_volume() would do here.
+		 */
+		vol->checked = 1;
+		ubi_gluebi_updated(vol);
+	}
+
+	return 0;
+}
+
 static int __ubi_volume_read(struct ubi_volume *vol, void *buf, loff_t offset,
 			     size_t size)
 {

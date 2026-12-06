@@ -85,7 +85,8 @@
 #define LWIP_HTTPD_FILE_EXTENSION       1
 #define LWIP_HTTPD_KILL_OLD_ON_CONNECTIONS_EXCEEDED 1
 #define HTTPD_FSDATA_FILE               "fsdata_uboot.c"
-#define MEMP_NUM_TCP_PCB                8
+/* Room for retries queued while a flash write keeps the loop busy. */
+#define MEMP_NUM_TCP_PCB                16
 #define MEMP_NUM_TCP_PCB_LISTEN         2
 /*
  * A console command such as tftpboot borrows the network loop, so a web

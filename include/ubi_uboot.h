@@ -92,6 +92,22 @@ int ubi_volume_write(const char *volume, const void *buf, loff_t offset,
 		     size_t size);
 
 /**
+ * ubi_volume_write_stream() - write a whole volume, yielding per LEB
+ * @volume: name of the volume to write to
+ * @buf: data buffer to be written
+ * @size: number of bytes to write
+ * @yield: called after every logical eraseblock, may be NULL
+ *
+ * Same as ubi_volume_write() with a zero offset, except that @yield runs
+ * between logical eraseblocks so a network loop can keep answering the
+ * browser while a large image is written.
+ *
+ * Return: 0 on success, or -ve on error
+ */
+int ubi_volume_write_stream(const char *volume, const void *buf, size_t size,
+			    void (*yield)(void));
+
+/**
  * ubi_volume_read() - read data from UBI volume
  * @volume: name of the volume to read from
  * @buf: buffer to hold the read data
