@@ -204,6 +204,9 @@ static int run_nand_scrub(void);
 static int run_board_data_update(void);
 static int open_download(struct fs_file *file, const char *name);
 static bool upload_region_valid(ulong addr, size_t len);
+static bool ramboot_pick_addr(size_t len, phys_addr_t *addr);
+static void release_ramboot_upload(void);
+static void ramboot_window(phys_addr_t *start, phys_size_t *size);
 static bool mtd_uses_pages(const struct mtd_info *mtd);
 static struct mtd_info *whole_flash_mtd(void);
 static void release_flash_all_upload(void);
@@ -295,6 +298,8 @@ static void build_info(void)
 	struct mtd_info *mtd;
 	const char *board = ofnode_read_string(ofnode_root(), "model");
 	u64 flash_size = 0;
+	phys_addr_t load_start;
+	phys_size_t load_size;
 	unsigned int index;
 	bool comma = false;
 
@@ -318,6 +323,10 @@ static void build_info(void)
 		json_printf(&j, "{\"model\":"); json_string(&j, board);
 		json_printf(&j, ",\"ram_bytes\":%llu,\"flash_bytes\":%llu",
 			    (unsigned long long)gd->ram_size, (unsigned long long)flash_size);
+		/* Window the RAM boot uploader will use; the page sizes images with it. */
+		ramboot_window(&load_start, &load_size);
+		json_printf(&j, ",\"load_addr\":%llu,\"load_free\":%llu",
+			    (unsigned long long)load_start, (unsigned long long)load_size);
 		json_printf(&j, ",\"version\":"); json_string(&j, UBOOT_WEB_VERSION);
 		json_printf(&j, ",\"ubi\":%s,\"rebuild\":%s,\"board_data\":[",
 			    CONFIG_IS_ENABLED(CMD_UBI) ? "true" : "false",
@@ -573,6 +582,104 @@ static void release_flash_all_upload(void)
 	flash_all_upload_ready = false;
 }
 
+/*
+ * RAM boot upload window.
+ *
+ * Uploads used to target the compile-time loadaddr (0x90000000), which assumes
+ * at least 512 MiB of DRAM and ignores the no-map holes the DT reserves for the
+ * NPU.  Boards with 256 MiB therefore rejected the transfer, a 512 MiB board
+ * only worked below 0x90000000, and a hand-picked address could land inside the
+ * NPU buffers and be overwritten without a warning.
+ *
+ * Take the window from the live LMB map instead: everything below the U-Boot
+ * stack that LMB still reports as free.  The image starts at the first free
+ * byte above the highest reservation (0x86e00000 on AN7581, right after
+ * npu-rxdesc) and grows upwards, so the top of DRAM stays available for the
+ * initrd that bootm allocates.
+ */
+
+#define RAMBOOT_ALIGN	(1024 * 1024)
+
+static phys_addr_t ramboot_stack_bottom(void)
+{
+	phys_addr_t ram_end = gd->ram_base + gd->ram_size;
+	phys_addr_t top = min_t(phys_addr_t, ram_end, gd->start_addr_sp);
+
+	/* Never write into the stack U-Boot is using right now. */
+	if (top > (phys_addr_t)CONFIG_STACK_SIZE)
+		top -= CONFIG_STACK_SIZE;
+	return top & ~(phys_addr_t)(RAMBOOT_ALIGN - 1);
+}
+
+/* End of the highest reservation below @top; the free window starts there. */
+static phys_addr_t ramboot_used_end(phys_addr_t top)
+{
+	struct lmb *map = lmb_get();
+	const struct lmb_region *region = map->used_mem.data;
+	phys_addr_t end = gd->ram_base;
+	int i;
+
+	for (i = 0; i < map->used_mem.count; i++) {
+		phys_addr_t rend = region[i].base + region[i].size;
+
+		if (region[i].base >= top)
+			continue;
+		if (rend > top)
+			rend = region[i].base;	/* reservation covers the stack */
+		if (rend > end)
+			end = rend;
+	}
+
+	return end;
+}
+
+static void ramboot_window(phys_addr_t *start, phys_size_t *size)
+{
+	phys_addr_t top = ramboot_stack_bottom();
+
+	*start = ramboot_used_end(top);
+	*size = top > *start ? top - *start : 0;
+}
+
+static phys_addr_t ramboot_reserved_addr;
+static phys_size_t ramboot_reserved_size;
+
+static void release_ramboot_upload(void)
+{
+	if (ramboot_reserved_size)
+		lmb_free(ramboot_reserved_addr, ramboot_reserved_size, LMB_NONE);
+	ramboot_reserved_addr = 0;
+	ramboot_reserved_size = 0;
+}
+
+/*
+ * Claim @len bytes at the bottom of the window.  LMB rejects regions that are
+ * reserved or only partly inside DRAM, so a success also means bootm will not
+ * drop the initrd on top of the upload.
+ */
+static bool ramboot_pick_addr(size_t len, phys_addr_t *addr)
+{
+	phys_addr_t start, top, candidate;
+	phys_size_t size;
+
+	ramboot_window(&start, &size);
+	if (!size || len > size)
+		return false;
+
+	top = start + size;
+	candidate = ALIGN(start, RAMBOOT_ALIGN);
+	if (candidate + len > top)
+		return false;
+	if (lmb_alloc_mem(LMB_MEM_ALLOC_ADDR, 0, &candidate, len, LMB_NONE))
+		return false;
+
+	*addr = candidate;
+	ramboot_reserved_addr = candidate;
+	ramboot_reserved_size = len;
+
+	return true;
+}
+
 static bool upload_region_valid(ulong addr, size_t len)
 {
 	phys_addr_t ram_end = gd->ram_base + gd->ram_size;
@@ -601,6 +708,7 @@ err_t httpd_post_begin(void *connection, const char *uri,
 	if (!strcmp(uri, "/api/upload") ||
 	    !strcmp(uri, "/api/upload-all-flash")) {
 		release_flash_all_upload();
+		release_ramboot_upload();
 		if (!strcmp(uri, "/api/upload-all-flash")) {
 			mtd = whole_flash_mtd();
 			if (IS_ERR(mtd))
@@ -626,8 +734,32 @@ err_t httpd_post_begin(void *connection, const char *uri,
 			flash_all_alloc_size = content_len;
 			post_state.kind = HTTP_POST_FLASH_ALL_UPLOAD;
 		} else {
-			if (!upload_region_valid(addr, content_len))
+			phys_addr_t requested = env_get_ulong("ramboot_addr", 16, 0);
+
+			if (requested) {
+				/* Explicit address: still require spare, unreserved RAM. */
+				if (!upload_region_valid(requested, content_len) ||
+				    lmb_get_free_size(requested) < content_len ||
+				    lmb_alloc_mem(LMB_MEM_ALLOC_ADDR, 0, &requested,
+						  content_len, LMB_NONE)) {
+					printf("RAM boot: 0x%llx (+%d) is not free RAM\n",
+					       (unsigned long long)requested, content_len);
+					goto reject;
+				}
+				ramboot_reserved_addr = requested;
+				ramboot_reserved_size = content_len;
+				addr = requested;
+			} else if (!ramboot_pick_addr(content_len, &addr)) {
+				phys_addr_t start;
+				phys_size_t size;
+
+				ramboot_window(&start, &size);
+				printf("RAM boot: %d bytes exceed the %llu MiB window at 0x%llx\n",
+				       content_len,
+				       (unsigned long long)(size / RAMBOOT_ALIGN),
+				       (unsigned long long)start);
 				goto reject;
+			}
 			post_state.kind = HTTP_POST_UPLOAD;
 		}
 		buffer_size = 0;

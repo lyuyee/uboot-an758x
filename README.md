@@ -115,14 +115,30 @@ Four recovery issues are addressed as well:
   `bootm` clamps the decompression window to the DRAM actually free above the
   load address; if the ITB asks for a load address inside the FIT blob, the
   window moves above the blob instead of failing with
-  `new format image overwritten`. The RAM boot panel also derives the image
-  ceiling from the RAM actually fitted — 120 MiB BL2/TF-A/DT reserve plus about
-  100 MiB kernel and runtime, the rest split between the compressed initrd and
-  the unpacked rootfs at a 7:1 estimate, i.e. 512 MiB → 36 MB, 1 GiB → 100 MB,
-  2 GiB → 228 MB. Selecting a bigger file shows why it may fail and asks for
-  confirmation; the upload and boot still run if confirmed.
-  <br>内存启动面板按实际内存给出上限（512 MiB → 36 MB，1 GiB → 100 MB，
-  2 GiB → 228 MB），超出时说明原因并请求确认，确认后仍可上传和运行。
+  `new format image overwritten`. The RAM boot panel sizes images from the
+  upload window the device reports, and blocks nothing: selecting a bigger file
+  explains why it may fail and asks for confirmation, then uploads and boots
+  anyway.
+  <br>内存启动面板按设备上报的可用窗口给出上限，超出时说明原因并请求确认，
+  确认后仍可上传和运行。
+- **RAM boot address from the live memory map** — uploads no longer target the
+  compile-time `loadaddr` (0x90000000 on every board). `httpd` asks LMB for the
+  free window below the U-Boot stack and claims the file at its bottom, which is
+  `0x86e00000` on AN7581 — the first free byte after the `npu-binary`,
+  `npu-pkt`, `npu-phyaddr` and `npu-rxdesc` no-map holes. Boards with 256 MiB
+  work, 512 MiB boards are no longer pinned to the very top of their DRAM, and
+  an address the DT reserves is refused instead of being overwritten. The claim
+  also keeps `bootm` from parking the initrd on top of the image. `/api/device`
+  reports `load_addr` and `load_free`; the panel shows the window and derives
+  the ceiling from it (window − 40 MiB for the kernel, the rest split 1:7
+  between the compressed initrd and the unpacked rootfs: 512 MiB → 45 MB,
+  1 GiB → 109 MB, 2 GiB → 237 MB). `setenv ramboot_addr 0x…` forces an address
+  and is validated against the same map.
+  <br>内存启动不再使用编译期 `loadaddr`，改为取 U-Boot 栈以下 LMB 空闲窗口，
+  从窗口底部（AN7581 上是 `0x86e00000`，即 NPU 保留段之后第一个空闲字节）开始
+  放置；DT 里保留的地址会被拒绝而不是被覆盖。`/api/device` 新增 `load_addr`、
+  `load_free`，页面按窗口计算上限（512 MiB → 45 MB，1 GiB → 109 MB，
+  2 GiB → 237 MB）。`setenv ramboot_addr` 可强制指定地址，同样走这套校验。
 - **No implicit UBI init (#33)** — `ubi part` counts eraseblocks holding data
   UBI did not write and refuses to attach when more than two are found, so a
   memory-resident U-Boot cannot erase the vendor layout just by booting.
