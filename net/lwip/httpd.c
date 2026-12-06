@@ -25,6 +25,11 @@
 #include <stdio_dev.h>
 #include <timer.h>
 #include <version_string.h>
+#if defined(__has_include)
+# if __has_include(<generated/web_version.h>)
+#  include <generated/web_version.h>
+# endif
+#endif
 #include <linux/ctype.h>
 #include <asm/unaligned.h>
 #include <linux/err.h>
@@ -36,6 +41,15 @@
 #include <lwip/pbuf.h>
 
 DECLARE_GLOBAL_DATA_PTR;
+
+/*
+ * scripts/build-an758x.sh writes include/generated/web_version.h so the web
+ * UI reports this fork's release tag instead of the full U-Boot banner.
+ * A build that skips the script still gets the stock version string.
+ */
+#ifndef UBOOT_WEB_VERSION
+#define UBOOT_WEB_VERSION version_string
+#endif
 
 #define HTTPD_COMMAND_LEN	512
 #define HTTPD_STORAGE_LEN	2048
@@ -304,7 +318,7 @@ static void build_info(void)
 		json_printf(&j, "{\"model\":"); json_string(&j, board);
 		json_printf(&j, ",\"ram_bytes\":%llu,\"flash_bytes\":%llu",
 			    (unsigned long long)gd->ram_size, (unsigned long long)flash_size);
-		json_printf(&j, ",\"version\":"); json_string(&j, version_string);
+		json_printf(&j, ",\"version\":"); json_string(&j, UBOOT_WEB_VERSION);
 		json_printf(&j, ",\"ubi\":%s,\"rebuild\":%s,\"board_data\":[",
 			    CONFIG_IS_ENABLED(CMD_UBI) ? "true" : "false",
 			    recovery_layout_present() ? "true" : "false");

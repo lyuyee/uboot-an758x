@@ -87,6 +87,8 @@ jobs:
           CROSS_COMPILE: aarch64-linux-gnu-
           ARM32_CROSS_COMPILE: arm-none-eabi-
           BUILD_JOBS: 4
+          # Empty on push/PR, so the script falls back to the VERSION file.
+          WEB_VERSION: ${{ inputs.tag }}
         run: sh ./scripts/build-an758x.sh "${{ matrix.target }}"
 
       - name: Verify signature chain
@@ -146,6 +148,8 @@ jobs:
       contents: write
 
     steps:
+      - uses: actions/checkout@v5
+
       - name: Resolve release parameters
         id: params
         env:
@@ -170,6 +174,12 @@ jobs:
               *-rc*|*-alpha*|*-beta*|*-pre*|*-dev*) mode="prerelease" ;;
               *)                                    mode="release" ;;
             esac
+          fi
+
+          # Fall back to the VERSION file so the tag, the release name and the
+          # version shown on the web page come from the same string.
+          if [ -z "$tag" ] && [ -f VERSION ]; then
+            tag="$(tr -d '\r\n' < VERSION)"
           fi
 
           if [ -z "$tag" ]; then

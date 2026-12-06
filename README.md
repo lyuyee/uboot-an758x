@@ -41,6 +41,11 @@ export BUILD_JOBS=$(nproc)
 ```
 Artifacts are written to `output/<target>/` / 产物位于 `output/<target>/`
 
+The tag shown on the web page comes from `VERSION` (override with
+`WEB_VERSION=...`); `git describe --tags` is the fallback.<br>
+网页显示的版本号来自 `VERSION` 文件（可用 `WEB_VERSION` 环境变量覆盖），
+缺省时回落到 `git describe --tags`。
+
 ## Installation / 刷入
 
 ### Automatic / 自动刷机
