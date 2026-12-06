@@ -110,7 +110,14 @@ Four recovery issues are addressed as well:
   `bootm` clamps the decompression window to the DRAM actually free above the
   load address; if the ITB asks for a load address inside the FIT blob, the
   window moves above the blob instead of failing with
-  `new format image overwritten`.
+  `new format image overwritten`. The RAM boot panel also derives the image
+  ceiling from the RAM actually fitted — 120 MiB BL2/TF-A/DT reserve plus about
+  100 MiB kernel and runtime, the rest split between the compressed initrd and
+  the unpacked rootfs at a 7:1 estimate, i.e. 512 MiB → 36 MB, 1 GiB → 100 MB,
+  2 GiB → 228 MB. Selecting a bigger file shows why it may fail and asks for
+  confirmation; the upload and boot still run if confirmed.
+  <br>内存启动面板按实际内存给出上限（512 MiB → 36 MB，1 GiB → 100 MB，
+  2 GiB → 228 MB），超出时说明原因并请求确认，确认后仍可上传和运行。
 - **No implicit UBI init (#33)** — `ubi part` counts eraseblocks holding data
   UBI did not write and refuses to attach when more than two are found, so a
   memory-resident U-Boot cannot erase the vendor layout just by booting.
