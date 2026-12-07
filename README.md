@@ -183,10 +183,10 @@ Compared with the direct upstream `naoki66/uboot-an758x` / 相对直接上游
 - **naoki66** — author of [naoki66/uboot-an758x](https://github.com/naoki66/uboot-an758x),
   which this fork is based on: the multi-capacity board variants and many
   recovery fixes originate there.
+  Thank you both. Without your work this repository would not exist.<br>
 
-Thank you both. Without your work this repository would not exist.<br>
-感谢 **pbs05** 创建并维护 [pbs05/uboot-an758x](https://github.com/pbs05/uboot-an758x)
-——原始项目、Web 恢复界面、机型支持、签名构建流程，以及本项目刷机所用的
-`an758x-stock2ubi` 工具均出自这里；感谢 **naoki66** 维护
-[naoki66/uboot-an758x](https://github.com/naoki66/uboot-an758x)——本仓库的
-多容量机型与大量恢复修复都源于该项目。没有他们的工作，就不会有这个分支。
+- 感谢 **pbs05** 创建并维护 [pbs05/uboot-an758x](https://github.com/pbs05/uboot-an758x)
+  ——原始项目、Web 恢复界面、机型支持、签名构建流程，以及本项目刷机所用的
+  `an758x-stock2ubi` 工具均出自这里；感谢 **naoki66** 维护
+  [naoki66/uboot-an758x](https://github.com/naoki66/uboot-an758x)——本仓库的
+  多容量机型与大量恢复修复都源于该项目。没有他们的工作，就不会有这个分支。
