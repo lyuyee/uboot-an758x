@@ -1,6 +1,6 @@
-# AN758x U-Boot
+# lyuyee-uboot for AN758x
 
-U-Boot for Airoha AN7581/AN7583 with a bilingual Web recovery interface.
+U-Boot for Airoha AN7581/AN7583 with a bilingual web recovery interface.
 
 面向 Airoha AN7581/AN7583 的 U-Boot，集成中英文 Web 恢复页面。
 
@@ -8,10 +8,26 @@ Hold Reset about one second after power-on to enter Web recovery.
 
 上电约一秒后按住 Reset，即可进入 Web 恢复页面。
 
+## Upstream / 上游关系
+
+This repository is the third generation of the same project / 本仓库是同一项目的第三代分支：
+
+| Repository | Role / 角色 |
+| --- | --- |
+| [pbs05/uboot-an758x](https://github.com/pbs05/uboot-an758x) | Original project / 原始项目 |
+| [naoki66/uboot-an758x](https://github.com/naoki66/uboot-an758x) | Fork of `pbs05` / 基于 `pbs05` 的分支 |
+| [lyuyee/uboot-an758x](https://github.com/lyuyee/uboot-an758x) | This repository / 本仓库 |
+
+This fork starts from `naoki66/uboot-an758x` @ `a4bdf508`, and also carries the
+recovery fixes that landed in `pbs05/uboot-an758x` afterwards.<br>
+本仓库基于 `naoki66/uboot-an758x`（`a4bdf508`），并同步了此后进入
+`pbs05/uboot-an758x` 的恢复相关修复。
+
 ## Supported devices / 支持机型
 
 | Target / 构建目标 | Device / 设备 | SoC | Storage / 存储 |
 | --- | --- | --- | --- |
+| `an4475-g2` | FiberHome AN4475-G2 | AN7581 | SPI NAND |
 | `hg5382a` | FiberHome HG5382A | AN7581 | Parallel NAND |
 | `hg5585f-ct` | FiberHome HG5585F CT | AN7581 | Parallel NAND |
 | `hg5585f-cu` | FiberHome HG5585F CU | AN7581 | Parallel NAND |
@@ -94,78 +110,83 @@ Subsequent upgrades use **Install system / 刷写系统** directly.
 - [mkshevetskiy/atf-airoha](https://github.com/mkshevetskiy/atf-airoha)
 - [Yuzhii0718/atf-airoha](https://github.com/Yuzhii0718/atf-airoha)
 
-## Changes in this fork / 本 fork 的改动
+## Changes in this fork / 本仓库的改动
 
-Base: `naoki66/uboot-an758x` @ `a4bdf508`.  Every recovery fix that landed in
-`pbs05/uboot-an758x` afterwards is included.
+Compared with the direct upstream `naoki66/uboot-an758x` / 相对直接上游
+`naoki66/uboot-an758x` 的改动：
 
-- **Whole-flash restore of backups ≥ 100 MB** — `HTTP_HDR_CONTENT_LEN_DIGIT_MAX_LEN`
-  goes 10 → 16, so the POST parser finds the CRLF after a 9–10 digit
-  `Content-Length` instead of silently closing the connection.
-- **GigaDevice manufacturer identity** — `nand_esmt.c` points
-  `chip->manufacturer.desc` at a `struct nand_manufacturer`, not at an ops table.
-- **FiberHome AN4475-G2** — new board (dts, dtsi, env, defconfig) and SkyHigh
-  S35ML04G3 (4 Gbit) in the TF-A SPI-NAND table.
-- **Signed artifacts** — the workflow signs preloader/FIP with the Airoha SDK
-  RSA-4096 key and verifies the certificate count before uploading.
-
-Four recovery issues are addressed as well:
-
-- **Large initramfs (#24)** — `CONFIG_SYS_BOOTM_LEN` is raised to 512 MiB and
-  `bootm` clamps the decompression window to the DRAM actually free above the
-  load address; if the ITB asks for a load address inside the FIT blob, the
-  window moves above the blob instead of failing with
-  `new format image overwritten`. The RAM boot panel sizes images from the
-  upload window the device reports, and blocks nothing: selecting a bigger file
-  explains why it may fail and asks for confirmation, then uploads and boots
-  anyway.
-  <br>内存启动面板按设备上报的可用窗口给出上限，超出时说明原因并请求确认，
-  确认后仍可上传和运行。
-- **RAM boot address from the live memory map** — uploads no longer target the
-  compile-time `loadaddr` (0x90000000 on every board). `httpd` asks LMB for the
-  free window below the U-Boot stack and claims the file at its bottom, which is
-  `0x86e00000` on AN7581 — the first free byte after the `npu-binary`,
-  `npu-pkt`, `npu-phyaddr` and `npu-rxdesc` no-map holes. Boards with 256 MiB
-  work, 512 MiB boards are no longer pinned to the very top of their DRAM, and
-  an address the DT reserves is refused instead of being overwritten. The claim
-  also keeps `bootm` from parking the initrd on top of the image. `/api/device`
-  reports `load_addr` and `load_free`; the panel shows the window and derives
-  the ceiling from it (window − 40 MiB for the kernel, the rest split 1:7
-  between the compressed initrd and the unpacked rootfs: 512 MiB → 45 MB,
-  1 GiB → 109 MB, 2 GiB → 237 MB). `setenv ramboot_addr 0x…` forces an address
-  and is validated against the same map.
-  <br>内存启动不再使用编译期 `loadaddr`，改为取 U-Boot 栈以下 LMB 空闲窗口，
-  从窗口底部（AN7581 上是 `0x86e00000`，即 NPU 保留段之后第一个空闲字节）开始
-  放置；DT 里保留的地址会被拒绝而不是被覆盖。`/api/device` 新增 `load_addr`、
-  `load_free`，页面按窗口计算上限（512 MiB → 45 MB，1 GiB → 109 MB，
-  2 GiB → 237 MB）。`setenv ramboot_addr` 可强制指定地址，同样走这套校验。
-- **No implicit UBI init (#33)** — `ubi part` counts eraseblocks holding data
-  UBI did not write and refuses to attach when more than two are found, so a
-  memory-resident U-Boot cannot erase the vendor layout just by booting.
-  `setenv ubi_force 1` overrides once, and the check is cached per flash.
+- **Large images over RAM boot (#24)** — `CONFIG_SYS_BOOTM_LEN` is raised to
+  512 MiB and `bootm` sizes its decompression window from the memory actually
+  free. The RAM boot panel shows the ceiling for the board and lets an oversized
+  image through after one confirmation instead of blocking it.
+  <br>内存启动大镜像：`CONFIG_SYS_BOOTM_LEN` 提到 512 MiB，`bootm` 按实际空闲
+  内存决定解压窗口；页面对超限镜像给出上限与失败原因，确认后仍可上传运行。
+- **RAM boot address from the live memory map** — uploads no longer use the
+  compile-time `loadaddr`; the free LMB window below the U-Boot stack is claimed
+  from its bottom, so DT reserved regions are avoided and `bootm` cannot park
+  the initrd on top of the image.
+  <br>内存启动地址：不再使用编译期 `loadaddr`，改为占用 U-Boot 栈以下 LMB
+  窗口的底部，自动避开 DT 保留段，`bootm` 也不会把 initrd 放到镜像上。
 - **Bad blocks during whole-flash restore (#36)** — the restore panel asks for
-  the image layout instead of guessing from the file size. *Whole-flash* needs
-  a file exactly the size of the chip and keeps physical offsets (whatever
-  sits at a bad block is dropped); *compact* skips bad blocks and lets the
-  payload advance, matching an758x-stock2ubi output. Compact mode counts the
-  good blocks first and refuses to start when the image cannot fit.
-  Erase/write/verify failures mark the block bad and carry on instead of
-  aborting halfway. The driver's bad-block list is shown before writing, so a
-  backup taken from a different board is caught early.
-- **Console commands that stall the page (#37)** — `dhcp`/`nfs`/`loadb` are
-  refused with a hint to use the upload buttons; they take over the network
-  loop and leave the page waiting forever. `tftpboot`/`tftp` are allowed:
-  they reuse the recovery interface instead of replacing it, and the HTTP poll
-  timeout now covers a whole transfer, so the page stays reachable and shows
-  the progress as it arrives.
-- **Flash writes keep the page alive** — `ubi_volume_write_stream()` feeds the
-  image to UBI one logical eraseblock at a time and calls `service_network()`
-  after every block; the readback check yields the same way every 2 MiB.
-  Writing a large sysupgrade image therefore no longer blocks the HTTP loop,
-  and the page never falls into "waiting for device". The per-LEB CRC pass that
-  `ubi_check_volume()` would repeat is skipped, since the caller verifies the
-  bytes it reads back. `MEMP_NUM_TCP_PCB` goes 8 → 16 so retries queued during a
-  write still find a slot, and the page aborts a poll after 9 s, backs off, and
-  reloads itself once when a flash job outlives the connection.
-  <br>刷写系统改为按 LEB 分块写入，每块后处理网络；读回校验每 2 MiB 让出一次，
-  大镜像不再堵住网页循环。连接池 8 → 16，页面轮询超时后退避，必要时自动重载一次。
+  the image layout (whole-flash or compact) instead of guessing from the file
+  size, shows the driver's bad-block list before writing, and marks a block bad
+  and continues when erase/write/verify fails.
+  <br>整片 Flash 恢复：写入前显式选择「整片（保留坏块位置）」或「紧凑（跳过
+  坏块）」，可先查看坏块清单，单块失败只标记坏块并继续。
+- **Flashing no longer stalls the page** — UBI is written one logical eraseblock
+  at a time with the network serviced after each block, the readback check yields
+  every 2 MiB, and `MEMP_NUM_TCP_PCB` goes 8 → 16 so queued retries still find a
+  slot. The page aborts a slow poll, backs off, and reloads itself once.
+  <br>刷写不卡网页：UBI 按 LEB 分块写入、每块后处理网络，读回校验分段让出，
+  连接池 8 → 16；页面轮询超时后退避，必要时自动重载一次。
+- **Console commands that blocked the page (#37)** — `dhcp`/`nfs`/`loadb` are
+  refused with a pointer to the upload buttons, while `tftpboot`/`tftp` reuse the
+  recovery netif and the HTTP poll timeout now covers a whole transfer.
+  <br>控制台命令：`dhcp`/`nfs`/`loadb` 提示改用上传按钮；`tftpboot`/`tftp`
+  复用网页网卡，HTTP 轮询超时覆盖整个传输，页面不会失去响应。
+- **No false UBI re-init (#33)** — eraseblocks already marked bad no longer count
+  as data UBI did not write, so a memory-resident U-Boot does not refuse to
+  attach to its own UBI. `setenv ubi_force 1` still overrides once.
+  <br>UBI 扫描：已标记的坏块不再计入「外来块」，内存运行的 U-Boot 不会误判
+  并拒绝挂载；`setenv ubi_force 1` 仍可强制一次。
+- **Strict signature checks in CI** — the build signs preloader and FIP as
+  before, but CI now verifies every signature TOC and fails the run instead of
+  silently shipping an unsigned or miscounted image.
+  <br>签名校验：产物仍按上游流程签名，CI 改为逐个校验签名 TOC，缺签名或证书
+  数量不符直接让构建失败，不再静默放过。
+- **Whole-flash restore of images ≥ 100 MB** — the POST header parser accepts up
+  to 16 `Content-Length` digits, so a 9–10 digit length no longer makes the
+  server close the connection without an answer.
+  <br>整片恢复大镜像：POST 头部解析放宽到 16 位 `Content-Length`，9–10 位的
+  长度不会再让服务端静默断开连接。
+- **GigaDevice NAND identity** — `nand_esmt.c` points the manufacturer
+  descriptor at a `struct nand_manufacturer` instead of an ops table, so
+  GigaDevice chips are identified correctly.
+  <br>GigaDevice NAND：修正 `nand_esmt.c` 中的厂商描述符指向，GigaDevice 颗粒
+  可被正确识别。
+- **Web interface** — the version comes from the `VERSION` file, the header links
+  the three repositories, and the RAM boot and restore hints spell out which file
+  each option expects.
+  <br>网页：版本号由 `VERSION` 文件注入，页头链接三代仓库，内存启动与整片
+  恢复的说明写清各自适用的文件。
+- **FiberHome AN4475-G2** — restored from `pbs05/uboot-an758x`; the target that
+  `naoki66/uboot-an758x` no longer builds is back in the default list.
+  <br>机型：恢复 `naoki66/uboot-an758x` 未再包含的 FiberHome AN4475-G2，
+  与其它机型一起构建。
+
+## Credits / 致谢
+
+- **pbs05** — author of [pbs05/uboot-an758x](https://github.com/pbs05/uboot-an758x),
+  the original AN758x U-Boot with its web recovery interface, the board set, the
+  signed build pipeline, and the `an758x-stock2ubi` flashing tool this project
+  installs with.
+- **naoki66** — author of [naoki66/uboot-an758x](https://github.com/naoki66/uboot-an758x),
+  which this fork is based on: the multi-capacity board variants and many
+  recovery fixes originate there.
+
+Thank you both. Without your work this repository would not exist.<br>
+感谢 **pbs05** 创建并维护 [pbs05/uboot-an758x](https://github.com/pbs05/uboot-an758x)
+——原始项目、Web 恢复界面、机型支持、签名构建流程，以及本项目刷机所用的
+`an758x-stock2ubi` 工具均出自这里；感谢 **naoki66** 维护
+[naoki66/uboot-an758x](https://github.com/naoki66/uboot-an758x)——本仓库的
+多容量机型与大量恢复修复都源于该项目。没有他们的工作，就不会有这个分支。
