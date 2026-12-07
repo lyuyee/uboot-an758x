@@ -183,6 +183,7 @@ Compared with the direct upstream `naoki66/uboot-an758x` / 相对直接上游
 - **naoki66** — author of [naoki66/uboot-an758x](https://github.com/naoki66/uboot-an758x),
   which this fork is based on: the multi-capacity board variants and many
   recovery fixes originate there.
+
   Thank you both. Without your work this repository would not exist.<br>
 
 - 感谢 **pbs05** 创建并维护 [pbs05/uboot-an758x](https://github.com/pbs05/uboot-an758x)
